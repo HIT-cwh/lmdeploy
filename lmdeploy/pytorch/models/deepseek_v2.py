@@ -4,6 +4,7 @@ import math
 from copy import deepcopy
 from enum import Enum, auto
 from os import getenv
+import os
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import torch
@@ -595,6 +596,11 @@ class MoEGate(nn.Module):
         self.fake_eplb = getenv('LMDEPLOY_FAKE_EPLB', 'False').lower() == 'true'
         self.eplb_dispatch_info = info
 
+        self.use_grouped_router = os.getenv('USE_GROUPED_ROUTER', '0') == '1'
+        with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
+            f.write(f'DSV3 USE_GROUPED_ROUTER: {self.use_grouped_router}\n')
+        self.router_n_groups = int(os.getenv('ROUTER_N_GROUPS', 8))
+
     def _compute_scores(self, logits: torch.Tensor):
         """Compute scores."""
         if self.scoring_func == 'softmax':
@@ -629,19 +635,35 @@ class MoEGate(nn.Module):
             scores = grouped_logits.flatten(1, 2)
             topk_weight, topk_idx = self.softmax_topk(scores)
         elif self.topk_method == 'noaux_tc':
-            scores = self._compute_scores(router_logits)
-            scores_for_choice = scores.view(sequence_length, -1) + self.e_score_correction_bias[None]
-            group_scores = (scores_for_choice.view(sequence_length, self.n_group,
-                                                   -1).topk(2, dim=-1)[0].sum(dim=-1))  # [n, n_group]
-            group_idx = torch.topk(group_scores, k=self.topk_group, dim=-1, sorted=False)[1]  # [n, top_k_group]
-            group_mask = torch.zeros_like(group_scores)  # [n, n_group]
-            group_mask.scatter_(1, group_idx, 1)  # [n, n_group]
-            score_mask = (group_mask.unsqueeze(-1).expand(sequence_length, self.n_group,
-                                                          self.n_routed_experts // self.n_group).reshape(
-                                                              sequence_length, -1))  # [n, e]
-            tmp_scores = scores_for_choice.masked_fill(~score_mask.bool(), 0.0)  # [n, e]
-            _, topk_idx = torch.topk(tmp_scores, k=self.top_k, dim=-1, sorted=False)
-            topk_weight = scores.gather(1, topk_idx)
+            if self.use_grouped_router:
+                scores = self._compute_scores(router_logits)
+                scores_for_choice = scores.view(sequence_length, -1) + self.e_score_correction_bias[None]
+                group_size = self.n_routed_experts // self.router_n_groups
+                scores_for_choice = scores_for_choice.view(sequence_length, self.router_n_groups, group_size)
+                group_local_max_idx = torch.topk(scores_for_choice, k=self.top_k // self.router_n_groups, dim=2)[
+                    1
+                ]  # [seq, n_groups, top_k_per_group]
+                group_offsets = (torch.arange(self.router_n_groups, device=scores_for_choice.device) * group_size).view(
+                    1, -1, 1
+                )  # [1, n_groups, 1]
+                topk_idx = (group_local_max_idx + group_offsets).to(torch.long)  # [seq, n_groups, top_k_per_group]
+                scores_for_choice = scores_for_choice.view(sequence_length, self.n_routed_experts)
+                topk_idx = topk_idx.view(sequence_length, -1)  # [seq, top_k]
+                topk_weight = scores_for_choice.gather(1, topk_idx)  # [seq, top_k]
+            else:
+                scores = self._compute_scores(router_logits)
+                scores_for_choice = scores.view(sequence_length, -1) + self.e_score_correction_bias[None]
+                group_scores = (scores_for_choice.view(sequence_length, self.n_group,
+                                                    -1).topk(2, dim=-1)[0].sum(dim=-1))  # [n, n_group]
+                group_idx = torch.topk(group_scores, k=self.topk_group, dim=-1, sorted=False)[1]  # [n, top_k_group]
+                group_mask = torch.zeros_like(group_scores)  # [n, n_group]
+                group_mask.scatter_(1, group_idx, 1)  # [n, n_group]
+                score_mask = (group_mask.unsqueeze(-1).expand(sequence_length, self.n_group,
+                                                            self.n_routed_experts // self.n_group).reshape(
+                                                                sequence_length, -1))  # [n, e]
+                tmp_scores = scores_for_choice.masked_fill(~score_mask.bool(), 0.0)  # [n, e]
+                _, topk_idx = torch.topk(tmp_scores, k=self.top_k, dim=-1, sorted=False)
+                topk_weight = scores.gather(1, topk_idx)
         else:
             raise RuntimeError(f'Unsupported topk_method: {self.topk_method}')
 
