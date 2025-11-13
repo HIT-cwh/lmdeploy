@@ -597,8 +597,8 @@ class MoEGate(nn.Module):
         self.eplb_dispatch_info = info
 
         self.use_grouped_router = os.getenv('USE_GROUPED_ROUTER', '0') == '1'
-        with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
-            f.write(f'DSV3 USE_GROUPED_ROUTER: {self.use_grouped_router}\n')
+        # with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
+        #     f.write(f'DSV3 USE_GROUPED_ROUTER: {self.use_grouped_router}\n')
         self.router_n_groups = int(os.getenv('ROUTER_N_GROUPS', 8))
 
     def _compute_scores(self, logits: torch.Tensor):

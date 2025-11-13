@@ -49,11 +49,11 @@ class DefaultSoftmaxTopKBuilder(SoftmaxTopKBuilder):
     def build(top_k: int, dim: int = -1):
         """build."""
         if os.getenv('USE_GROUPED_ROUTER', '0') == '1':
-            with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
-                f.write('use AvgSoftmaxTopKImpl\n')
+            # with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
+            #     f.write('use AvgSoftmaxTopKImpl\n')
             print("use AvgSoftmaxTopKImpl")
             return AvgSoftmaxTopKImpl(top_k, dim)
-        with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
-            f.write('use DefaultSoftmaxTopKImpl\n')
+        # with open('/mnt/shared-storage-user/caoweihan/lmdeploy_log.txt', 'a') as f:
+        #     f.write('use DefaultSoftmaxTopKImpl\n')
         print("use DefaultSoftmaxTopKImpl")
         return DefaultSoftmaxTopKImpl(top_k, dim)
